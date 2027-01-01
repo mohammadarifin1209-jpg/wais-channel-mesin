@@ -1,6 +1,143 @@
 {
-  "brand": "Parallel Earth",
-  "videos_per_day": 2,
+  "brand": "Wais Channel",
+  "videos_per_day": 1,
   "youtube_channel_id": "",
-  "niche_mode": "whatif"
+  "niche_mode": "custom",
+  "visual": "cartoon",
+  "niche": "kumpulan tebak-tebakan lucu dan plesetan kata sehari-hari yang menggelitik",
+  "categories": [
+    "tebak tebakan lucu",
+    "plesetan kata",
+    "humor sehari hari",
+    "lawakan singkat",
+    "lucu banget",
+    "teka teki gokil",
+    "plesetan kocak"
+  ],
+  "tags": [
+    "tebaktebakanlucu",
+    "plesetankata",
+    "waischannel",
+    "humorindonesia",
+    "lawakankocak",
+    "tekatekiberber",
+    "shortslucu",
+    "guyonansantai"
+  ],
+  "cta_comment": "Coba tebak jawaban yang bener apa di kolom komentar, ya!",
+  "subscribe_line": "Subscribe Wais Channel biar nggak ketinggalan tebakan lucu tiap hari!",
+  "character": {
+    "gaya": "mini",
+    "tokoh": "orang",
+    "motif": "polos",
+    "rambut": "topi",
+    "mata": "bulat",
+    "kepala": 44,
+    "tinggi": 38,
+    "lebar": 24,
+    "garis": 0,
+    "kotak": 0,
+    "kulit": "#e8beac",
+    "baju": "#374151",
+    "celana": "#1f2937",
+    "helai": "#d97706",
+    "warna_motif": "#ffffff",
+    "bagian": [
+      {
+        "skala": 1,
+        "geser": [
+          0,
+          0,
+          0
+        ],
+        "putar": 0,
+        "paket": "kumis",
+        "warna": "#444444",
+        "warna2": "#444444"
+      },
+      {
+        "skala": 1,
+        "geser": [
+          0,
+          0,
+          0
+        ],
+        "putar": 0,
+        "paket": "dasi_kupu",
+        "warna": "#d97706",
+        "warna2": "#ffffff"
+      },
+      {
+        "skala": 1,
+        "geser": [
+          0,
+          0,
+          0
+        ],
+        "putar": 0,
+        "bentuk": [
+          {
+            "b": "kotak",
+            "di": "badan",
+            "p": [
+              0,
+              0,
+              1.05
+            ],
+            "u": [
+              0.5,
+              0.4,
+              0.1
+            ],
+            "r": [
+              0,
+              0,
+              0
+            ],
+            "w": "#f3f4f6",
+            "k": 0,
+            "g": 0,
+            "d": 0,
+            "dz": 0,
+            "t": 0.3,
+            "bulat": 0.2,
+            "l": 1
+          },
+          {
+            "b": "pil",
+            "di": "tangan_ka",
+            "p": [
+              0,
+              0.1,
+              0.2
+            ],
+            "u": [
+              0.1,
+              0.4,
+              0.1
+            ],
+            "r": [
+              0,
+              0,
+              -45
+            ],
+            "w": "#9ca3af",
+            "k": 0,
+            "g": 0,
+            "d": 0,
+            "dz": 0,
+            "t": 0.3,
+            "bulat": 0.2,
+            "l": 2
+          }
+        ]
+      }
+    ]
+  },
+  "theme": "humor",
+  "duration": 30,
+  "language": "id",
+  "tts_voice": "Puck",
+  "music": "ceria",
+  "render": "3d"
 }
