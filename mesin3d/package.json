@@ -1,0 +1,6 @@
+{
+  "name": "mesin3d",
+  "private": true,
+  "description": "Perender 3D PAPIBAKUL STUDIO. Dipasang hanya kalau channel.json memilih 3D.",
+  "dependencies": { "three": "0.170.0", "playwright-core": "1.49.1" }
+}

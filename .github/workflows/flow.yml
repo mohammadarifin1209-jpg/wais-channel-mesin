@@ -1,0 +1,87 @@
+name: Google Flow
+
+# Hanya dipakai kalau tampilan yang dipilih "Google Flow". Memeriksa klip yang dibalas di Telegram, lalu merakit videonya.
+on:
+  # FLOW-CRON-START (diisi otomatis oleh PAPIBAKUL STUDIO)
+  # FLOW-CRON-END
+  workflow_dispatch:
+    inputs:
+      pesan:
+        description: 'Diisi otomatis oleh PAPIBAKUL STUDIO, biarkan kosong'
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  klip:
+    if: github.repository != 'andikarzk-tech/parallel-earth-template' # repo induk tidak punya kunci
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Terima balasan Telegram
+        id: cek
+        env:
+          PESAN: ${{ github.event.inputs.pesan }}
+        run: |
+          pip install -q requests
+          python flow.py terima
+
+      - name: Cache models and fonts
+        if: steps.cek.outputs.rakit == 'ya'
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: kokoro-v1.0-inter-4.1
+
+      - name: Pasang alat
+        if: steps.cek.outputs.rakit == 'ya'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libfontconfig1 libcairo2 fontconfig fonts-dejavu-core > /dev/null
+          pip install -q kokoro-onnx soundfile numpy cairocffi pillow
+          mkdir -p models fonts
+          if ! grep -q '"language": "id"' channel.json; then
+          [ -f models/kokoro-v1.0.onnx ] || wget -q -O models/kokoro-v1.0.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+          [ -f models/voices-v1.0.bin ] || wget -q -O models/voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+          fi
+          [ -f models/inter.zip ] || wget -q -O models/inter.zip https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+          unzip -q -o -j models/inter.zip extras/otf/InterDisplay-Black.otf extras/otf/InterDisplay-Bold.otf extras/otf/InterDisplay-SemiBold.otf -d fonts
+
+      - name: Rakit video
+        if: steps.cek.outputs.rakit == 'ya'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          PE_MODEL_DIR: ${{ github.workspace }}/models
+          BHL_MODEL_DIR: ${{ github.workspace }}/models
+          PE_FONT_DIR: ${{ github.workspace }}/fonts
+        run: python flow.py rakit
+
+      - name: Simpan hasil
+        if: always() && steps.cek.outputs.rakit == 'ya'
+        run: |
+          git config user.name "video-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A flow
+          [ -e cartoon_done.txt ] && git add cartoon_done.txt
+          git commit -q -m "video flow" || echo "tidak ada perubahan"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 10; done || true
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.cek.outputs.rakit == 'ya'
+        with:
+          name: video-flow
+          path: out/*.mp4
+          retention-days: 7

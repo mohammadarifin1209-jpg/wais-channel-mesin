@@ -1,0 +1,934 @@
+"""Parallel Earth daily run: Gemini writes N configs -> engine renders N videos -> sent to Telegram.
+Env: GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (optional), VIDEOS (default 3), MOCK=1 for a dry run.
+YouTube auto-upload (optional): YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN; YT_SLOTS (WIB publish times, default 19:00,07:00,23:00,15:00,11:00),
+YT_COMPILE_SLOT (default 20:00). Videos are uploaded private + scheduled (publishAt), so they can be deleted before they go live.
+"""
+import os, json, re, time, random, traceback, glob, subprocess, datetime
+import requests
+import engine
+import hasil
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# --- channel.json: pengaturan channel milikmu (nama brand, video per hari, suara) ---
+try:
+    _CH = json.load(open(os.path.join(ROOT, 'channel.json'), encoding='utf-8'))
+except Exception:
+    _CH = {}
+BRAND = (os.environ.get('CHANNEL_NAME') or _CH.get('brand') or 'Parallel Earth').strip()
+BRAND_TAG = re.sub(r'[^a-z0-9]', '', BRAND.lower()) or 'whatif'
+OUT = os.path.join(ROOT, 'out')
+os.makedirs(OUT, exist_ok=True)
+DONE_FILE = os.path.join(ROOT, 'topics_done.txt')
+CONF_DIR = os.path.join(ROOT, 'configs')
+COMPILED_FILE = os.path.join(ROOT, 'compiled.txt')
+MODE = (os.environ.get('MODE', 'auto') or 'auto').lower()   # auto | daily | compile | both
+COMPILE_MIN = int(os.environ.get('COMPILE_MIN', '5') or 5)
+MIN_SECONDS = 0     # Shorts dibuat 30-45 detik (retensi > durasi); 0 = tanpa durasi minimum
+WIB = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=7)
+CHAT_FILE = os.path.join(ROOT, 'telegram_chat_id.txt')
+NEXT_FILE = os.path.join(ROOT, 'next_topic.txt')
+IDEA_POOL = ['the Sun turned blue', 'humans could breathe underwater', 'Earth had rings like Saturn', 'the Moon was twice as close',
+             'oxygen levels doubled', 'Earth stopped spinning', 'there was no night', 'insects grew as big as dogs',
+             'the oceans were made of fresh water', 'Earth had two suns', 'gravity was half as strong', 'it rained every day everywhere',
+             'humans hibernated in winter', 'Earth was flat for one day', 'volcanoes never existed', 'trees could walk']
+N = int(os.environ.get('VIDEOS') or _CH.get('videos_per_day') or 3)
+KEY = os.environ.get('GEMINI_API_KEY', '').strip()
+TG = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
+MOCK = os.environ.get('MOCK') == '1'
+YT_ID = os.environ.get('YT_CLIENT_ID', '').strip()
+YT_SECRET = os.environ.get('YT_CLIENT_SECRET', '').strip()
+YT_REFRESH = os.environ.get('YT_REFRESH_TOKEN', '').strip()
+YT_ON = bool(YT_ID and YT_SECRET and YT_REFRESH) and not MOCK
+YT_SLOTS = [x.strip() for x in (os.environ.get('YT_SLOTS') or '19:00,07:00,23:00,15:00,11:00').split(',') if x.strip()]
+YT_COMPILE_SLOT = (os.environ.get('YT_COMPILE_SLOT') or '20:00').strip()
+
+PROMPT = open(os.path.join(ROOT, 'prompt.txt'), encoding='utf-8').read().replace('Parallel Earth', BRAND)
+ACCENTS = ['orange', 'red', 'green', 'purple', 'cyan', 'yellow']
+STYLES = ['space', 'grid', 'dust']
+LANG = 'id' if str(_CH.get('language') or 'en').lower() == 'id' else 'en'
+VOICES = _CH.get('voices') or ['am_michael', 'am_fenrir', 'bm_george', 'bm_fable', 'af_heart', 'am_puck']
+
+
+# ---------------- Self-improvement loop (also in learn.py) ----------------
+import math
+import xml.etree.ElementTree as ET
+CHANNEL_ID = os.environ.get('YT_CHANNEL_ID') or _CH.get('youtube_channel_id') or ''
+
+GENES = {
+    'accent': ['orange', 'red', 'green', 'purple', 'cyan', 'yellow'],
+    'style': ['space', 'grid', 'dust'],
+    'speed': ['1.05', '1.1', '1.15'],
+    'hook': ['shock', 'question', 'countdown', 'imagine', 'myth'],
+    'category': ['space', 'planet earth', 'human body', 'animals', 'history', 'technology', 'everyday life', 'oceans'],
+    'fxlevel': ['light', 'heavy'],
+}
+FXLEVEL = {'light': 'VISUALS: exactly 1 "prop" scene and 1-2 scenes with "fx".',
+           'heavy': 'VISUALS: exactly 2 "prop" scenes and 3-4 scenes with "fx" (weather/particles) so the screen is always moving.'}
+HOOKS = {
+    'shock': 'Terra\'s FIRST line states one shocking, concrete consequence with a number (e.g. "In 3 seconds every ocean would leave its bed!").',
+    'question': 'Terra\'s FIRST line is a direct question to the viewer that creates instant curiosity (e.g. "Would you survive one day here?").',
+    'countdown': 'Tell the story as a timeline: Terra\'s FIRST line starts a countdown ("Second 1...", "Day 1...") and later scenes jump forward in time.',
+    'imagine': 'Terra\'s FIRST line puts the viewer inside it: "Imagine you wake up and ...".',
+    'myth': 'Terra\'s FIRST line breaks a common belief: "Everyone thinks ... They are wrong."',
+}
+EXPLORE = 0.3     # share of choices spent on trying new things
+FOCUS_CATS = ['planet earth', 'space', 'everyday life']   # outlier viral What-If Des 2026: fisika skala planet + 'X hilang 5 detik'
+FOCUS_SHARE = 0.6  # 60% topik dari kategori terbukti viral, sisanya eksperimen
+
+# --- Mode niche bebas (channel.json: "niche_mode": "custom"). Mode asli = What If sains. ---
+NICHE_MODE = (_CH.get('niche_mode') or 'whatif') == 'custom'
+NICHE = str(_CH.get('niche') or '').strip()
+FRAME_PRE, FRAME_POST = 'What if ', '?'
+TOPIC_KIND = '"What if" topic'
+YT_TITLE_RULE = ('\nAlso add these top-level keys: "yt_title" (max 55 chars before " #shorts": "What If ...?" + ONE emoji from 😱 💀 🤯 🌍, '
+                 'keep the time limit if the topic has one, nothing else, ends with #shorts), ')
+TAGS_EXTRA = ['what if', 'science']
+CTA_COMMENT = 'Which world would you choose? Tell Terra and Para in the comments!'
+SUB_LINE = 'Subscribe for a new parallel world every day.'
+if NICHE_MODE:
+    PROMPT = open(os.path.join(ROOT, 'prompt_niche.txt'), encoding='utf-8').read().replace('{BRAND}', BRAND).replace('{NICHE}', NICHE)
+    GENES['category'] = [str(c) for c in (_CH.get('categories') or [NICHE])][:10]
+    FOCUS_CATS = GENES['category'][:3]
+    FRAME_PRE, FRAME_POST = '', ''
+    TOPIC_KIND = f'topic for a channel about "{NICHE}"'
+    YT_TITLE_RULE = ('\nAlso add these top-level keys: "yt_title" (max 55 chars before " #shorts": a curiosity-driven title about the topic '
+                     '+ ONE fitting emoji, nothing else, ends with #shorts), ')
+    TAGS_EXTRA = [str(t) for t in (_CH.get('tags') or [])][:8]
+    CTA_COMMENT = str(_CH.get('cta_comment') or 'What do you think? Tell us in the comments!')
+    SUB_LINE = str(_CH.get('subscribe_line') or f'Subscribe to {BRAND} for a new one every day.')
+LANG_RULE = ''
+if LANG == 'id':
+    FRAME_PRE, FRAME_POST = ('', '') if NICHE_MODE else ('Bagaimana kalau ', '?')
+    if NICHE_MODE:
+        CTA_COMMENT = str(_CH.get('cta_comment') or 'Menurutmu bagaimana? Tulis di komentar!')
+        SUB_LINE = str(_CH.get('subscribe_line') or f'Ikuti {BRAND} supaya tidak ketinggalan video baru.')
+    else:
+        TAGS_EXTRA, CTA_COMMENT, SUB_LINE = ['bagaimana kalau', 'sains'], 'Kalau ini terjadi, kamu bakal ngapain? Tulis di komentar!', 'Subscribe supaya tidak ketinggalan video baru.'
+        YT_TITLE_RULE = ('\nAlso add these top-level keys: "yt_title" (max 55 chars before " #shorts": "Bagaimana kalau ...?" + ONE emoji from 😱 💀 🤯 🌍, '
+                         'keep the time limit if the topic has one, nothing else, ends with #shorts), ')
+    LANG_RULE = ('\n\nLANGUAGE AND VOICE (these rules WIN over every rule and example above):\n'
+                 '- The audience is Indonesian. Write "title", "yt_title", "description", "hashtags", "next_topic", "head", "label" and every spoken "text" in natural, '
+                 'casual everyday Indonesian (kamu, short spoken sentences), never in English.'
+                 + ('' if NICHE_MODE else ' "title" is always shaped "Bagaimana kalau ...?" and "next_topic" is the topic after "Bagaimana kalau".') +
+                 '\n- Keep "art" and "bg" in English, they are never shown. Keep every code in English exactly as listed: type, who, mood, accent, style, place, event, target, focus, cam, fx, prop, action.'
+                 '\n- Every scene has exactly ONE line by ONE host: 6 to 10 words in scene 1, 9 to 13 words in the others. Terra and Para alternate from scene to scene. 7 or 8 scenes, 65 to 90 words in total.'
+                 '\n- A text-to-speech voice reads "text": spell numbers, units and symbols as words ("seribu enam ratus kilometer", "lima detik"), no abbreviations, no emoji.'
+                 f'\n- The brand scene is the LAST scene. Its single line, by Para, teases the next topic and ends with "Ikuti {BRAND} ya!". Its "head" starts with "BERIKUTNYA". No cta scene.'
+                 '\n- Use the metric system and examples people in Indonesia know.')
+RECENT_DAYS = 14   # subjek yang sudah dipakai 14 hari terakhir dilarang muncul lagi
+CAT_GAP = 3        # kategori yang sama tidak boleh muncul di 3 video terakhir
+MIN_AGE_H = 12    # a video needs this many hours online before it is judged
+NS = {'a': 'http://www.w3.org/2005/Atom', 'yt': 'http://www.youtube.com/xml/schemas/2015', 'media': 'http://search.yahoo.com/mrss/'}
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def fetch_rss():
+    """{video_id: (views, published_utc)} for the newest ~15 public videos."""
+    out = {}
+    if not CHANNEL_ID:
+        return out
+    try:
+        r = requests.get('https://www.youtube.com/feeds/videos.xml', params={'channel_id': CHANNEL_ID}, timeout=30)
+        if r.status_code != 200:
+            return out
+        root = ET.fromstring(r.content)
+        for e in root.findall('a:entry', NS):
+            vid = e.findtext('yt:videoId', default='', namespaces=NS)
+            pub = e.findtext('a:published', default='', namespaces=NS)
+            st = e.find('media:group/media:community/media:statistics', NS)
+            views = int(st.get('views', '0')) if st is not None else 0
+            try:
+                p = datetime.datetime.fromisoformat(pub.replace('Z', '+00:00')).astimezone(datetime.timezone.utc).replace(tzinfo=None)
+            except Exception:
+                p = None
+            if vid:
+                out[vid] = (views, p)
+    except Exception as e:
+        print('rss failed:', e)
+    return out
+
+
+def update_stats(conf_dir):
+    """Write the latest view counts into every config that was uploaded. Returns list of (path, cfg)."""
+    rss = fetch_rss()
+    items = []
+    for p in sorted(glob.glob(os.path.join(conf_dir, '*.json'))):
+        try:
+            c = json.load(open(p, encoding='utf-8'))
+        except Exception:
+            continue
+        vid = c.get('yt_id')
+        if vid and vid in rss:
+            views, pub = rss[vid]
+            c['stats'] = {'views': views, 'published': pub.isoformat() if pub else c.get('stats', {}).get('published'),
+                          'checked': _now().isoformat(timespec='minutes')}
+            json.dump(c, open(p, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        items.append((p, c))
+    return items
+
+
+def _score(c):
+    st = c.get('stats') or {}
+    if not st.get('published') or 'views' not in st:
+        return None
+    try:
+        pub = datetime.datetime.fromisoformat(st['published'])
+        chk = datetime.datetime.fromisoformat(st.get('checked') or _now().isoformat())
+    except Exception:
+        return None
+    age = (chk - pub).total_seconds() / 3600
+    if age < MIN_AGE_H:
+        return None
+    return st['views'] / math.log2(2 + min(age, 24 * 14))
+
+
+def _first_line(c):
+    for s in c.get('scenes', []):
+        for l in s.get('lines') or []:
+            if isinstance(l, dict) and l.get('text'):
+                return l['text']
+    return ''
+
+
+def learn_from_data(conf_dir):
+    """Returns (state, brief_for_gemini, report_for_telegram)."""
+    items = update_stats(conf_dir)
+    scored = [(s, c) for _, c in items if (s := _score(c)) is not None]
+    state = {g: {} for g in GENES}
+    if len(scored) < 3:
+        brief = ('CHANNEL DATA: not enough viewer data yet. Experiment boldly: unusual angles, strong numbers, a twist at the end.')
+        report = f'📈 Belajar: baru {len(scored)} video punya data penonton (perlu ≥3, umur ≥{MIN_AGE_H} jam). Mesin masih mode eksplorasi.'
+        return state, brief, report
+    med = sorted(s for s, _ in scored)[len(scored) // 2] or 1.0
+    for s, c in scored:
+        rel = s / med
+        for g, v in (c.get('genes') or {}).items():
+            if g in state and v is not None:
+                n, tot = state[g].get(v, (0, 0.0))
+                state[g][v] = (n + 1, tot + rel)
+    ranked = sorted(scored, key=lambda x: x[0], reverse=True)
+    top, bottom = ranked[:3], ranked[-3:][::-1]
+
+    def fmt(lst):
+        return '\n'.join(f'- "{c.get("title")}" ({s / med:.1f}x average) opening line: "{_first_line(c)[:120]}" '
+                         f'[hook={c.get("genes", {}).get("hook")}, category={c.get("genes", {}).get("category")}]' for s, c in lst)
+    winners = []
+    for g in ('hook', 'category', 'fxlevel', 'style', 'accent', 'speed'):
+        vals = {v: tot / n for v, (n, tot) in state[g].items() if n >= 2}
+        if vals:
+            best = max(vals, key=vals.get)
+            winners.append(f'{g}={best} ({vals[best]:.1f}x)')
+    brief = ('CHANNEL DATA (real viewers, use it):\nOur BEST videos so far:\n' + fmt(top) +
+             '\nOur WEAKEST videos:\n' + fmt(bottom) +
+             '\nCopy what made the best ones work (their opening energy, kind of topic, tension). Avoid what the weakest did.'
+             + ('\nWinning patterns: ' + ', '.join(winners) if winners else ''))
+    report = (f'📈 Laporan belajar ({len(scored)} video dinilai)\n🏆 Terbaik: {top[0][1].get("title")} ({top[0][0] / med:.1f}x rata-rata)\n'
+              f'🐢 Terlemah: {bottom[0][1].get("title")} ({bottom[0][0] / med:.1f}x)\n'
+              + ('🧬 Gen unggul: ' + ', '.join(winners) if winners else '🧬 Gen unggul: belum cukup data per gen'))
+    return state, brief, report
+
+
+def pick_genes(state, rnd=random, avoid_cats=None):
+    """Choose one value per gene: exploit winners, keep exploring."""
+    out = {}
+    block = set(c for c in (avoid_cats or []) if c)
+    for g, values in GENES.items():
+        if g == 'category':
+            pool = [v for v in values if v not in block] or values
+            focus = [v for v in FOCUS_CATS if v not in block]
+            out[g] = rnd.choice(focus) if (focus and rnd.random() < FOCUS_SHARE) else rnd.choice(pool)
+            continue
+        seen = state.get(g, {})
+        untested = [v for v in values if v not in seen]
+        if rnd.random() < EXPLORE or not seen:
+            out[g] = rnd.choice(untested or values)
+            continue
+        weights = []
+        for v in values:
+            n, tot = seen.get(v, (0, 0.0))
+            mean = (tot + 1.0) / (n + 1)          # prior of 1.0 = channel average
+            weights.append(max(0.05, mean) ** 2)
+        out[g] = rnd.choices(values, weights=weights)[0]
+    return out
+
+
+def log(*a):
+    print(*[re.sub(r'key=[^&\s]+', 'key=***', str(x)) for x in a], flush=True)
+
+
+def done_topics():
+    if not os.path.exists(DONE_FILE):
+        return []
+    return [l.strip() for l in open(DONE_FILE, encoding='utf-8') if l.strip() and not l.startswith('#')]
+
+
+def norm_topic(t):
+    t = re.sub(r'(?i)^(what\s+(if|happens\s+if)|(bagaimana|gimana|apa\s+jadinya)\s+(kalau|jika))\s+', '', str(t))
+    return re.sub(r'[^a-z0-9]+', ' ', t.lower()).strip()
+
+
+def get_next():
+    """Queued topic teased by the previous video: returns (topic, category)."""
+    if os.path.exists(DONE_FILE):
+        for l in open(DONE_FILE, encoding='utf-8'):
+            if l.startswith('#next '):
+                t, _, cat = l[6:].strip().partition('|')
+                return t.strip(), (cat.strip() or None)
+    return '', None
+
+
+def set_next(topic, category=None):
+    lines = [l for l in open(DONE_FILE, encoding='utf-8')] if os.path.exists(DONE_FILE) else []
+    lines = [l for l in lines if not l.startswith('#next ')]
+    lines.append(f'#next {topic}' + (f' | {category}' if category else '') + '\n')
+    open(DONE_FILE, 'w', encoding='utf-8').write(''.join(l if l.endswith('\n') else l + '\n' for l in lines))
+
+
+STOP = set('''what if happens the a an of to in on into for with and or as at by from was were is are be been had has have would could
+every all each any no never never suddenly instantly overnight times time one two ten twice half more less than its it their our your
+earth earths world humans human people we you could did do does got get became become turned turn made make like only always
+bigger smaller deeper higher lower larger longer shorter faster slower stronger weaker heavier lighter hotter colder closer farther
+built close dark down up disappeared vanished vanish fell felt four three five grew grow lost lose stopped stop started start moved move
+reached completely earlier later everyone everybody nobody someone forgot forget froze glowed flowed dried dropped entered cooled burned
+backward backwards bottom green blue red purple yellow orange pink black white size speed weighed weigh solid pure real future giant tiny
+huge normal same other again forever inside outside under over away instead back kept keep came come went could still even just
+needed need never sudden real true false world's planet's dogs' felt fully totally speak spoke talk talked think thought learn
+happened high hour hours second seconds third year years working invented melted walked replaced showed read tripled visible
+physical level kilometer kilometers meter meters mile miles space water light minute minutes day days week weeks
+bagaimana gimana kalau jika seandainya tiba bumi dunia manusia orang kamu kita aku selama detik menit hari minggu bulan tahun tidak nggak tanpa semua setiap seluruh
+lebih besar kecil tinggi rendah panjang pendek cepat lambat kuat lemah hilang lenyap berhenti berputar mulai menjadi jadi kali lipat dalam yang dengan untuk dari pada bisa akan
+rahasia fakta kenapa mengapa ternyata cara saat ketika punya sekali paling benar sebenarnya mitos sering jarang lama dua tiga empat lima satu sepuluh seribu juta setengah
+mendadak selamanya lagi masih sudah belum hanya cuma sangat banyak sedikit terjadi membuat bikin berubah tubuhmu hidup
+'''.split())
+
+
+def subject_words(t):
+    ws = norm_topic(t).split()
+    out = set()
+    for w in ws:
+        if w in STOP or len(w) < 4 or w.isdigit():
+            continue
+        out.add(w[:-1] if w.endswith('s') and len(w) > 4 else w)   # oceans -> ocean
+    return out
+
+
+def recent_configs(days=RECENT_DAYS):
+    lim = (WIB - datetime.timedelta(days=days)).strftime('%Y-%m-%d')
+    out = []
+    for p in sorted(glob.glob(os.path.join(CONF_DIR, '*.json'))):
+        if os.path.basename(p)[:10] >= lim:
+            try:
+                out.append(json.load(open(p, encoding='utf-8')))
+            except Exception:
+                pass
+    return out
+
+
+def banned_subjects(extra_titles=()):
+    ban = set()
+    for c in recent_configs():
+        ban |= subject_words(c.get('title', ''))
+    for t in extra_titles:
+        ban |= subject_words(t)
+    return ban
+
+
+def recent_cats(n=CAT_GAP):
+    return [((c.get('genes') or {}).get('category')) for c in recent_configs()][-n:]
+
+
+def pick_model():
+    r = requests.get('https://generativelanguage.googleapis.com/v1beta/models', params={'pageSize': 200}, headers={'x-goog-api-key': KEY}, timeout=30)
+    r.raise_for_status()
+    names = [m['name'] for m in r.json().get('models', []) if 'generateContent' in m.get('supportedGenerationMethods', [])]
+    bad = ('image', 'tts', 'audio', 'live', 'embedding', 'vision', 'learnlm', 'gemma', 'robotics', 'computer')
+    good = [n for n in names if 'flash' in n and not any(b in n for b in bad)]
+
+    def score(n):
+        v = re.findall(r'(\d+(?:\.\d+)?)', n)
+        ver = float(v[0]) if v else 0
+        return (ver, 'lite' not in n, 'preview' not in n and 'exp' not in n)
+    good.sort(key=score, reverse=True)
+    cands = good + [n for n in names if n not in good and not any(b in n for b in bad)]
+    log('Gemini models to try:', cands[:4])
+    return cands[:7]
+
+
+def ask_gemini(models, avoid, genes, brief, topic=None, next_cat='space', banned=()):
+    topic_txt = (f'TOPIC (use exactly this): {FRAME_PRE}{topic}{FRAME_POST}' if topic else
+                 f'TOPIC: invent ONE fresh, surprising {TOPIC_KIND} yourself in the category "{genes["category"]}".')
+    user = (PROMPT + f'\n\n{topic_txt}\nNEXT TOPIC (you choose it): a fresh, surprising {TOPIC_KIND} in the category "{next_cat}". '
+            'Tease it in the brand scene and put it in "next_topic".\n'
+            'Both must be different from all of these already-made topics:\n- ' + '\n- '.join(avoid[-150:] or ['(none yet)']) +
+            '\nBANNED SUBJECTS (used in the last 14 days, do NOT build the topic or next topic around any of them): '
+            + (', '.join(sorted(banned)) or '(none)') +
+            f'\n\nHOOK STYLE: {HOOKS[genes["hook"]]}'
+            '\nOPENING RULE (most important): the very first spoken line (max 12 words) must already show the most '
+            'dramatic, concrete consequence of the what-if, with a number or a strong image. No greeting, no intro, no '
+            '"I live in that world". Scene 1 visual must show that same dramatic moment.'
+            f'\nUse accent "{genes["accent"]}", style "{genes["style"]}".'
+            f'\n{FXLEVEL.get(genes.get("fxlevel"), FXLEVEL["light"])}'
+            f'\n\n{brief}'
+            + ((YT_TITLE_RULE.replace(' before " #shorts"', '').replace(', ends with #shorts', '') if _CH.get('layar') == 'horizontal' else YT_TITLE_RULE) + '"description" (2 short sentences), "hashtags" (5-8 hashtags in one string).') + LANG_RULE)
+    if NICHE_MODE:
+        user = user.replace('of the what-if', 'of the topic').replace('"I live in that world"', '"hello"')
+
+    for rnd in range(3):
+        if rnd:
+            log(f'All Gemini models busy, waiting {90 * rnd} s before round {rnd + 1}')
+            time.sleep(90 * rnd)
+        cfg = try_models(models, user)
+        if cfg:
+            return cfg
+    raise RuntimeError('Gemini is overloaded right now (503). Try again later.')
+
+
+EDITOR = ('''You are a ruthless YouTube Shorts retention editor and a careful science fact-checker.
+Improve this Parallel Earth script (JSON below) so more viewers watch to the end:
+- the first line must hook in under 2 seconds: max 10 words, the most dramatic concrete consequence, no greeting or intro; every line must make the viewer want the next one
+- cut filler words, use vivid concrete numbers and images, keep Terra and Para's personalities and the running gags
+- FIX any fact that is wrong or exaggerated (real-science parts must be accurate)
+- keep the exact same JSON schema, keys, scene types, scene order, visual fields and "next_topic"; keep 6-10 scenes and 80-120 spoken words in total (30-45 second video), scene 1 stays type "event"
+Return ONLY the full improved JSON.''')
+
+
+def polish(models, cfg):
+    """Second Gemini pass: retention + fact check. Falls back to the original on any problem."""
+    keep = {k: cfg.get(k) for k in ('next_topic', 'accent', 'style')}
+    try:
+        bahasa = '\nThe script is in Indonesian: 65 to 90 spoken words in total instead of 80-120, keep every viewer-facing text in natural casual Indonesian, spell numbers as words, and keep exactly ONE line per scene.' if LANG == 'id' else ''
+        better = try_models(models[:3], EDITOR.replace('Parallel Earth', BRAND).replace('science fact-checker', 'fact-checker' if NICHE_MODE else 'science fact-checker') + bahasa + '\n\n' + json.dumps(cfg, ensure_ascii=False))
+        if better and len(better.get('scenes', [])) == len(cfg['scenes']):
+            better.update({k: v for k, v in keep.items() if v})
+            for a, b in zip(cfg['scenes'], better['scenes']):   # never lose the visual fields
+                for k in ('art', 'art_left', 'art_right', 'bg', 'bg_left', 'bg_right', 'prop', 'fx'):
+                    if a.get(k) and not b.get(k):
+                        b[k] = a[k]
+            log('polish: improved script accepted')
+            return better
+    except Exception as e:
+        log('polish failed:', str(e)[:200])
+    return cfg
+
+
+def try_models(models, user):
+    last = None
+    for model in models:
+        for attempt in range(2):
+            try:
+                r = requests.post(f'https://generativelanguage.googleapis.com/v1beta/{model}:generateContent', headers={'x-goog-api-key': KEY}, timeout=150,
+                                  json={'contents': [{'role': 'user', 'parts': [{'text': user}]}],
+                                        'generationConfig': {'temperature': 1.0, 'responseMimeType': 'application/json'}})
+                if r.status_code == 429 and 'PerDay' in r.text:
+                    last = RuntimeError(f'jatah harian {model} habis'); log(str(last)); break  # menunggu tidak ada gunanya
+                if r.status_code == 429:
+                    log('rate limited, waiting 40 s'); time.sleep(40); continue
+                r.raise_for_status()
+                txt = r.json()['candidates'][0]['content']['parts'][0]['text']
+                cfg = json.loads(txt[txt.find('{'):txt.rfind('}') + 1])
+                validate(cfg)
+                return cfg
+            except requests.exceptions.Timeout as e:
+                last = e
+                log(f'{model} timed out, trying next model')
+                break
+            except Exception as e:
+                last = e
+                log(f'{model} attempt {attempt+1} failed: {str(e)[:200]}')
+                time.sleep(10)
+    return None
+
+
+def validate(cfg):
+    sc = cfg.get('scenes')
+    assert isinstance(sc, list) and 6 <= len(sc) <= 10, 'need 6-10 scenes'
+    for x in sc:   # winner look: every content scene becomes a full-screen moving event scene (Gemini sometimes still uses old types)
+        if str(x.get('type', '')).lower() not in ('brand', 'cta', 'event'):
+            x['type'] = 'event'
+            if not x.get('bg'):
+                x['bg'] = x.get('bg_left') or x.get('bg_right') or ''
+            if not x.get('art'):
+                x['art'] = x.get('art_left') or x.get('art_right') or ''
+    assert sc[0].get('type') == 'event', 'scene 1 must be an event (hook visual)'
+    def scene_text(s):
+        ls = s.get('lines') or []
+        if ls:
+            return ' '.join(str(l.get('text', '')) for l in ls if isinstance(l, dict))
+        return str(s.get('say', ''))
+    for s in sc:
+        assert isinstance(s, dict) and s.get('type') and scene_text(s).strip(), 'scene missing type/lines'
+    words = sum(len(scene_text(s).split()) for s in sc)
+    assert (50 if LANG == 'id' else 70) <= words <= (105 if LANG == 'id' else 130), f'narration length {words} words'
+    assert cfg.get('title'), 'missing title'
+
+
+def mock_cfg(i):
+    return json.loads(open(os.path.join(ROOT, 'sample_config.json'), encoding='utf-8').read().replace('Parallel Earth', BRAND))
+
+
+def chat_id():
+    cid = os.environ.get('TELEGRAM_CHAT_ID', '').strip()
+    if cid:
+        return cid
+    if os.path.exists(CHAT_FILE):
+        cid = open(CHAT_FILE).read().strip()
+        if cid:
+            return cid
+    r = requests.get(f'https://api.telegram.org/bot{TG}/getUpdates', timeout=30).json()
+    for u in reversed(r.get('result', [])):
+        m = u.get('message') or u.get('channel_post') or {}
+        if m.get('chat', {}).get('id'):
+            cid = str(m['chat']['id'])
+            open(CHAT_FILE, 'w').write(cid)
+            return cid
+    return ''
+
+
+# ---------------- YouTube auto-upload ----------------
+def yt_token():
+    r = requests.post('https://oauth2.googleapis.com/token', timeout=30,
+                      data={'client_id': YT_ID, 'client_secret': YT_SECRET, 'refresh_token': YT_REFRESH, 'grant_type': 'refresh_token'})
+    if r.status_code != 200:
+        raise RuntimeError(f'YouTube token error {r.status_code}: {r.text[:200]}')
+    return r.json()['access_token']
+
+
+def publish_time(slot):
+    """Next WIB time for slot 'HH:MM' that is at least 45 min away. Returns (utc datetime, wib datetime)."""
+    h, m = (int(x) for x in slot.split(':'))
+    now_wib = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=7)
+    t = now_wib.replace(hour=h, minute=m, second=0, microsecond=0)
+    while t < now_wib + datetime.timedelta(minutes=45):
+        t += datetime.timedelta(days=1)
+    return t - datetime.timedelta(hours=7), t
+
+
+def rapi_tagar(t):
+    """Tagar hanya huruf, angka, dan garis bawah: tanda hubung memutus tagar di YouTube dan Telegram."""
+    return ' '.join(dict.fromkeys('#' + x for x in (re.sub(r'\W', '', w) for w in re.split(r'[\s,]+', str(t or ''))) if x))
+
+
+# sumber footage hanya disebut kalau memang bisa dipakai (ada kuncinya)
+FOOTAGE = 'Stock footage: Pixabay\n\n' if os.environ.get('PIXABAY_API_KEY', '').strip() else ''
+
+
+def tags_from(hashtags):
+    tags = [w.lstrip('#') for w in re.split(r'[\s,]+', hashtags or '') if w.strip('#')]
+    return list(dict.fromkeys(tags + TAGS_EXTRA + [BRAND]))[:15]
+
+
+def yt_upload(path, title, desc, tags, slot):
+    when_utc, when_wib = publish_time(slot)
+    body = {'snippet': {'title': title[:100], 'description': desc[:4900], 'tags': tags, 'categoryId': '28',
+                        'defaultLanguage': LANG, 'defaultAudioLanguage': LANG},
+            'status': {'privacyStatus': 'private', 'publishAt': when_utc.strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+                       'selfDeclaredMadeForKids': False, 'embeddable': True}}
+    size = os.path.getsize(path)
+    last = None
+    for attempt in range(3):
+        try:
+            tok = yt_token()
+            r = requests.post('https://www.googleapis.com/upload/youtube/v3/videos', timeout=60,
+                              params={'uploadType': 'resumable', 'part': 'snippet,status', 'notifySubscribers': 'true'},
+                              headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json; charset=UTF-8',
+                                       'X-Upload-Content-Type': 'video/mp4', 'X-Upload-Content-Length': str(size)},
+                              data=json.dumps(body))
+            if r.status_code != 200:
+                raise RuntimeError(f'init {r.status_code}: {r.text[:300]}')
+            with open(path, 'rb') as f:
+                r = requests.put(r.headers['Location'], data=f, timeout=1800,
+                                 headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'video/mp4', 'Content-Length': str(size)})
+            if r.status_code not in (200, 201):
+                raise RuntimeError(f'upload {r.status_code}: {r.text[:300]}')
+            vid = r.json()['id']
+            log('youtube uploaded', vid, 'publish', f'{when_wib:%Y-%m-%d %H:%M} WIB')
+            return vid, when_wib
+        except Exception as e:
+            last = e
+            log('youtube upload attempt', attempt + 1, 'failed:', e)
+            if 'invalid_grant' in str(e) or 'quotaExceeded' in str(e) or 'uploadLimitExceeded' in str(e):
+                break
+            time.sleep(20 * (attempt + 1))
+    raise RuntimeError(str(last)[:400])
+
+
+DATAR = _CH.get('layar') == 'horizontal'
+
+
+def tanpa_shorts(t):
+    return re.sub(r'(?i)\s*#shorts?\b', '', str(t or '')).strip()
+
+
+def yt_short(path, cfg, idx):
+    if DATAR:
+        cfg['hashtags'] = tanpa_shorts(cfg.get('hashtags'))
+    title = str(cfg.get('yt_title') or cfg.get('title') or 'What If?').strip()
+    if '#shorts' not in title.lower() and len(title) < 90:
+        title += ' #shorts'
+    if DATAR:
+        title = tanpa_shorts(title)
+    desc = (f"{cfg.get('description', '')}\n\n{CTA_COMMENT}\n"
+            f"{SUB_LINE}\n\n{FOOTAGE}{rapi_tagar(cfg.get('hashtags'))}")
+    slot = YT_SLOTS[(idx - 1) % len(YT_SLOTS)]
+    return yt_upload(path, title, desc, tags_from(rapi_tagar(cfg.get('hashtags'))), slot)
+
+
+def rahasia(t):
+    for k in ('GEMINI_API_KEY', 'PIXABAY_API_KEY', 'CF_API_TOKEN', 'CF_ACCOUNT_ID', 'YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'YT_REFRESH_TOKEN', 'TELEGRAM_BOT_TOKEN'):
+        v = os.environ.get(k, '').strip()
+        t = t.replace(v, '***') if v else t
+    return t
+
+
+def tg_send(cid, path, cfg, idx, yt=None):
+    cap = (f"🎬 Video {idx}/{N}\n\n<b>{cfg.get('yt_title') or cfg.get('title')}</b>\n\n{cfg.get('description', '')}\n\n{rapi_tagar(cfg.get('hashtags'))}\n\n{FOOTAGE}")
+    if yt and yt[0]:
+        cap += (f"📅 SUDAH DIUNGGAH ke YouTube, tayang otomatis {yt[1]:%d %b %H:%M} WIB.\n"
+                f"Cek fakta di naskah. Kalau ada yang salah, hapus sebelum jam tayang:\nhttps://studio.youtube.com/video/{yt[0]}/edit")
+    elif yt:
+        cap += f"⚠️ Upload YouTube gagal: {yt[1]}\nUpload manual dari video ini."
+    else:
+        cap += "✅ Cek fakta dulu sebelum upload."
+    if os.path.getsize(path) > 48 * 1024 * 1024:  # Telegram bots accept up to 50 MB
+        small = path[:-4] + '_tg.mp4'
+        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', path, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27',
+                        '-c:a', 'copy', '-movflags', '+faststart', small], check=True)
+        cap += '\n(Versi Telegram dikompres; kualitas penuh ada di GitHub → Actions → artifact.)'
+        path = small
+    with open(path, 'rb') as f:
+        r = requests.post(f'https://api.telegram.org/bot{TG}/sendVideo', timeout=300,
+                          data={'chat_id': cid, 'caption': cap[:1024], 'parse_mode': 'HTML', 'supports_streaming': 'true', 'width': 1920 if DATAR else 1080, 'height': 1080 if DATAR else 1920},
+                          files={'video': (os.path.basename(path), f, 'video/mp4')})
+    log('telegram', r.status_code, r.text[:200])
+    nama = {'TERRA': 'Suara 1', 'PARA': 'Suara 2'} if _CH.get('niche_mode') == 'custom' else {}  # tokoh Parallel Earth tidak dikenal di channel lain
+    def fmt(s):
+        if s.get('lines'):
+            return ' / '.join(f"{nama.get(str(l.get('who','')).upper(), str(l.get('who','')).upper())}: {l.get('text','')}" for l in s['lines'] if isinstance(l, dict))
+        return s.get('say', '')
+    script = '\n'.join(f"{i+1}. {fmt(s)}" for i, s in enumerate(cfg['scenes']))
+    requests.post(f'https://api.telegram.org/bot{TG}/sendMessage', timeout=60,
+                  data={'chat_id': cid, 'text': ('📝 Naskah (untuk cek fakta):\n' + script)[:4000]})
+
+
+def tg_text(cid, text):
+    if hasil.aktif(_CH):
+        return
+    if TG and cid:
+        requests.post(f'https://api.telegram.org/bot{TG}/sendMessage', timeout=60, data={'chat_id': cid, 'text': text[:4000]})
+
+
+_SUARA = []
+
+
+def satu_suara(cfg):
+    """Satu baris per adegan. Jatah suara gratis Gemini dihitung per permintaan, jadi baris yang berlebih digabung."""
+    for s in cfg['scenes']:
+        ls = [l for l in (s.get('lines') or []) if isinstance(l, dict) and str(l.get('text', '')).strip()]
+        if len(ls) > 1:
+            s['lines'] = [dict(ls[0], text=' '.join(str(l['text']).strip() for l in ls))]
+    return cfg
+
+
+def rakit(cfg):
+    if LANG != 'id':
+        return engine.build(cfg, OUT, workers=2, log=log)
+    import sys
+    sys.path.insert(0, os.path.join(ROOT, 'mesin2d'))
+    import film
+    satu_suara(cfg)
+    utama = str(_CH.get('tts_voice') or 'Kore')  # pembawa fakta (Para) memakai suara pilihan, temannya (Terra) suara lain yang jelas bedanya
+    cfg['voices'] = {'para': utama, 'terra': 'Puck' if utama in ('Kore', 'Zephyr', 'Aoede', 'Sulafat', 'Vindemiatrix') else 'Kore'}
+    if not _SUARA:
+        if MOCK:
+            from daily_cartoon import fake_tts
+            _SUARA.append(fake_tts)
+        else:
+            import tts_gemini
+            _SUARA.append(tts_gemini.make_tts(KEY, str(_CH.get('tts_model') or os.environ.get('GEMINI_TTS_MODEL') or ''), log=log))
+    return engine.build(cfg, OUT, workers=2, log=log, suara=_SUARA[0], selaras=film.selaraskan)
+
+
+def daily_run(cid):
+    avoid = done_topics()
+    models = [] if MOCK else pick_model()
+    state, brief, report = ({g: {} for g in GENES}, '', '') if MOCK else learn_from_data(CONF_DIR)
+    log(report)
+    tg_text(cid, report)
+    plan, used = [], list(recent_cats())
+    for _ in range(N + 1):   # genes for today's videos (+1 = tomorrow's first topic category)
+        g = pick_genes(state, avoid_cats=used[-CAT_GAP:])
+        plan.append(g); used.append(g['category'])
+    made = []
+    for i in range(1, N + 1):
+        conf_path, path = '', ''
+        try:
+            genes = plan[i - 1]
+            queued, queued_cat = get_next()
+            done_norm = {norm_topic(t) for t in avoid + [m['title'] for m in made]}
+            if queued and norm_topic(queued) in done_norm:
+                log(f'queued topic already made, skipped: {queued}')
+                queued, queued_cat = '', None
+            if queued and queued_cat:
+                genes['category'] = queued_cat       # topic was teased yesterday / by the previous video
+            banned = banned_subjects([m['title'] for m in made])
+            if queued and subject_words(queued) & banned:
+                log(f'queued topic repeats a recent subject, skipped: {queued}')
+                queued = ''
+            cfg = None
+            for attempt in range(3):
+                cfg = mock_cfg(i) if MOCK else ask_gemini(models, avoid + [m['title'] for m in made], genes, brief,
+                                                          queued or None, plan[i]['category'], banned)
+                clash = set() if MOCK else subject_words(cfg.get('title', '')) & banned
+                if not clash:
+                    break
+                log(f'topic repeats recent subject {sorted(clash)}: {cfg.get("title")} -> asking again')
+                queued = ''
+            else:
+                raise RuntimeError('Gemini kept repeating recent subjects')
+            if not MOCK:
+                cfg = polish(models, cfg)
+                nt = str(cfg.get('next_topic') or '').strip()
+                nt = re.sub(r'(?i)^(what if|(bagaimana|gimana|apa jadinya) (kalau|jika))\s+', '', nt).rstrip('?').strip()
+                if nt and not (subject_words(nt) & banned_subjects([m['title'] for m in made] + [cfg['title']])):
+                    set_next(nt, plan[i]['category'])
+            log(f'[{i}/{N}] {cfg["title"]} | genes {genes}')
+            cfg['genes'] = genes
+            cfg['accent'], cfg['style'] = genes['accent'], genes['style']
+            cfg['min_seconds'] = MIN_SECONDS
+            cfg['speed'] = float(genes['speed'])
+            apply_look(cfg)
+            os.makedirs(CONF_DIR, exist_ok=True)
+            conf_path = os.path.join(CONF_DIR, f'{WIB:%Y-%m-%d}_{i:02d}.json')
+            if not MOCK:
+                json.dump(cfg, open(conf_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+            path = rakit(cfg)
+            made.append(cfg)
+            if not MOCK:
+                with open(DONE_FILE, 'a', encoding='utf-8') as f:
+                    f.write(cfg['title'].strip() + '\n')
+            yt = None
+            if YT_ON:
+                try:
+                    yt = yt_short(path, cfg, i)
+                    cfg['yt_id'], cfg['publish_at'] = yt[0], yt[1].isoformat(timespec='minutes')
+                    json.dump(cfg, open(conf_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+                except Exception as e:
+                    traceback.print_exc()
+                    yt = ('', str(e)[:300])
+            if hasil.aktif(_CH):
+                kabar = '' if not yt else f'Dijadwalkan di YouTube {yt[1]:%d %b %H:%M} WIB. https://youtu.be/{yt[0]}' if yt[0] else f'Upload YouTube gagal: {yt[1]}'
+                hasil.simpan(path, cfg.get('yt_title') or cfg.get('title'), f"{cfg.get('description', '')}\n\n{rapi_tagar(cfg.get('hashtags'))}", kabar, log=log)
+            elif TG and cid:
+                tg_send(cid, path, cfg, i, yt)
+            if not MOCK:
+                time.sleep(8)
+        except Exception as e:
+            traceback.print_exc()
+            if not path and conf_path and os.path.exists(conf_path):  # videonya tidak jadi: hapus catatannya, supaya run cadangan mencoba lagi
+                os.remove(conf_path)
+            tg_text(cid, f'⚠️ Video {i} gagal dibuat: {str(e)[:300]}')
+            if hasil.aktif(_CH):
+                hasil.catat(rahasia(f'Video {i} gagal dibuat. {hasil.jelas(str(e)[:300])}'))
+    if made and not MOCK:
+        with open(os.path.join(CONF_DIR, 'learning_log.txt'), 'a', encoding='utf-8') as f:
+            f.write(f'\n=== {WIB:%Y-%m-%d} ===\n{report}\nToday genes: ' + json.dumps([c.get('genes') for c in made]) + '\n')
+    if TG and cid:
+        tg_text(cid, f'✅ Selesai: {len(made)}/{N} video hari ini.')
+    return len(made)
+
+
+def fmt_ts(sec):
+    sec = int(sec)
+    return f'{sec // 60}:{sec % 60:02d}' if sec < 3600 else f'{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}'
+
+
+def compile_run(cid):
+    done = set(l.strip() for l in open(COMPILED_FILE)) if os.path.exists(COMPILED_FILE) else set()
+    files = [f for f in sorted(glob.glob(os.path.join(CONF_DIR, '*.json'))) if os.path.basename(f) not in done][-10:]
+    if len(files) < COMPILE_MIN:
+        log(f'compilation skipped: only {len(files)} new configs'); return 0
+    cfgs = [json.load(open(f, encoding='utf-8')) for f in files]
+    n = len(cfgs)
+    scenes = [{'type': 'title', 'visual': 'twin', 'effect': 'pulse',
+               'lines': [{'who': 'terra', 'mood': 'excited', 'text': f'Para, show me {n} worlds where everything went differently!'},
+                         {'who': 'para', 'mood': 'happy', 'text': 'Buckle up, Terra. Let us begin.'}],
+               'head': [f'{n} WHAT IFS', 'THAT WOULD', '*CHANGE EVERYTHING*']}]
+    for i, c in enumerate(cfgs, 1):
+        t = str(c.get('title', 'What if')).strip().rstrip('?')
+        if i == 1:
+            scenes[0]['chapter'] = f'{i}. {t}?'  # first chapter must start at 0:00 and be 10 s+
+        scenes.append({'type': 'fact', 'chapter': f'{i}. {t}?' if i > 1 else '', 'kicker': f'WHAT IF #{i}', 'big': t + '?',
+                       'lines': [{'who': 'para', 'mood': 'excited', 'text': f'Number {i}. {t}?'}]})
+        scenes += [x for x in c.get('scenes', []) if x.get('type') not in ('brand', 'cta')]
+    scenes += [{'type': 'brand', 'head': ['WHICH ONE', '*SCARED YOU?*'],
+                'lines': [{'who': 'terra', 'mood': 'scared', 'text': 'Which timeline scared you the most?'},
+                          {'who': 'para', 'mood': 'excited', 'text': f'Welcome to {BRAND}!'}]},
+               {'type': 'cta', 'head': ['NEW WORLDS', '*EVERY WEEK*'], 'button': 'SUBSCRIBE',
+                'lines': [{'who': 'terra', 'mood': 'happy', 'text': 'Subscribe for a new parallel world every week!'}]}]
+    ccfg = {'title': f'Compilation {WIB:%Y-%m-%d}', 'voice': 'am_michael', 'accent': random.choice(ACCENTS), 'style': 'space', 'scenes': scenes}
+    log(f'Compilation: {n} videos, {len(scenes)} scenes')
+    vert = engine.build(ccfg, OUT, workers=2, log=log)
+    timing = json.load(open(os.path.join(os.path.dirname(vert), 'pe_work_' + engine.slug(ccfg['title']), 'timing.json')))
+    wide = vert[:-4] + '_16x9.mp4'
+    sting, sting_d = vert[:-4] + '_sting.mp4', 0.0
+    try:
+        engine.render_sting(sting, 1920, 1080, 2.6, {'title': 'sting', 'accent': ccfg['accent'], 'scenes': [{'lines': [1]}]})
+        sting_d = 2.6
+    except Exception:
+        traceback.print_exc()
+    comp = ('[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,boxblur=40:2,eq=brightness=-0.3[bg];'
+            '[0:v]scale=-2:1080[fg];[bg][fg]overlay=(W-w)/2:0,fps=30,setsar=1,format=yuv420p')
+    if sting_d:
+        cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', vert, '-i', sting, '-filter_complex',
+               comp + '[v0];[1:v]fps=30,setsar=1,format=yuv420p[v1];'
+               '[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a0];'
+               '[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1];'
+               '[v1][a1][v0][a0]concat=n=2:v=1:a=1[v][a]', '-map', '[v]', '-map', '[a]',
+               '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', wide]
+    else:
+        cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', vert, '-filter_complex', comp,
+               '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'copy', '-movflags', '+faststart', wide]
+    subprocess.run(cmd, check=True)
+    # chapters (first chapter must stay at 0:00, the sting belongs to it)
+    t, chapters = sting_d, []
+    for sc, fr in zip(scenes, timing['frames']):
+        if sc.get('chapter'):
+            chapters.append(f"{fmt_ts(t if chapters else 0)} {sc['chapter']}")
+        t += fr
+    title = f'{n} What If Scenarios That Would Change Earth Forever | {BRAND}'
+    desc = 'What would happen if the rules of our planet changed? ' + '\n\n' + '\n'.join(chapters) + '\n\n#whatif #science #space #' + BRAND_TAG
+    open(os.path.join(OUT, 'compilation_description.txt'), 'w', encoding='utf-8').write(title + '\n\n' + desc)
+    log(f'Compilation done: {wide} ({t/60:.1f} min)')
+    yt = None
+    if YT_ON:
+        try:
+            yt = yt_upload(wide, title, desc, ['what if', 'science', 'space', BRAND, 'compilation'], YT_COMPILE_SLOT)
+        except Exception as e:
+            traceback.print_exc()
+            yt = ('', str(e)[:300])
+    if hasil.aktif(_CH):
+        hasil.simpan(wide, title, desc, '' if not yt else f'Dijadwalkan di YouTube {yt[1]:%d %b %H:%M} WIB. https://youtu.be/{yt[0]}' if yt[0] else f'Upload YouTube gagal: {yt[1]}', log=log)
+    elif TG and cid:
+        send = wide
+        if os.path.getsize(wide) > 48 * 1024 * 1024:
+            send = wide[:-4] + '_tg.mp4'
+            kbps = max(300, int(44 * 8 * 1024 / t) - 128)
+            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', wide, '-vf', 'scale=1280:720', '-c:v', 'libx264', '-preset', 'veryfast',
+                            '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{2*kbps}k', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', send], check=True)
+        cap = f'📺 <b>Video panjang mingguan</b> ({t/60:.1f} menit, 16:9)\n\n<b>{title}</b>\n\n'
+        if yt and yt[0]:
+            cap += f'📅 SUDAH DIUNGGAH, tayang {yt[1]:%d %b %H:%M} WIB.\nhttps://studio.youtube.com/video/{yt[0]}/edit'
+        else:
+            cap += 'Upload sebagai video biasa (bukan Shorts). Versi kualitas penuh ada di GitHub → Actions → run terbaru → artifact.'
+            if yt:
+                cap += f'\n⚠️ Upload otomatis gagal: {yt[1]}'
+        with open(send, 'rb') as f:
+            r = requests.post(f'https://api.telegram.org/bot{TG}/sendVideo', timeout=600,
+                              data={'chat_id': cid, 'caption': cap[:1024], 'parse_mode': 'HTML', 'supports_streaming': 'true'},
+                              files={'video': (os.path.basename(send), f, 'video/mp4')})
+        log('telegram', r.status_code, r.text[:200])
+        tg_text(cid, '📝 Deskripsi + chapter (salin ke YouTube):\n\n' + title + '\n\n' + desc)
+    if not MOCK:
+        with open(COMPILED_FILE, 'a') as f:
+            for p in files:
+                f.write(os.path.basename(p) + '\n')
+            f.write(f'#week {WIB:%Y-%m-%d}\n')
+    return 1
+
+
+SIM_EVENTS = ['gravity', 'vanish', 'flood', 'quake', 'meteor', 'darkness', 'freeze', 'heat', 'storm', 'moon', 'giant', 'shrink']
+SIM_KEYWORDS_ID = [('moon', ['bulan ']), ('meteor', ['asteroid', 'meteor', 'komet', 'satelit']), ('darkness', ['matahari hilang', 'matahari padam', 'matahari mati', 'malam', 'gelap']),
+                   ('freeze', ['beku', 'zaman es', 'dingin', 'salju']), ('heat', ['panas', ' api', 'terbakar', 'kemarau', 'dekat matahari']),
+                   ('flood', ['banjir', 'laut', 'tsunami', 'hujan', 'air naik', 'mencair']), ('quake', ['gempa', 'guncang', 'inti bumi', 'retak']),
+                   ('storm', ['angin', 'badai', 'petir', 'topan']), ('shrink', ['menyusut', 'mengecil', 'sekecil']), ('giant', ['raksasa', 'sebesar']),
+                   ('vanish', ['hilang', 'lenyap', 'punah', 'tidak pernah ada']), ('gravity', ['gravitasi', 'melayang', 'berputar'])]
+SIM_KEYWORDS = [('moon', ['moon']), ('meteor', ['asteroid', 'meteor', 'comet', 'debris', 'satellite']), ('darkness', ['sun disappeared', 'sun vanished', 'sun went out', 'sun switched off', 'night', 'dark']),
+                ('freeze', ['froze', 'freeze', 'ice age', 'cold', 'snow']), ('heat', ['hot', 'heat', 'fire', 'closer to the sun', 'drought']),
+                ('flood', ['flood', 'sea level', 'tsunami', 'rain', 'ocean', 'water rose', 'melt']), ('quake', ['quake', 'shake', 'core', 'crack']),
+                ('storm', ['wind', 'storm', 'hurricane', 'tornado', 'lightning']), ('shrink', ['shrink', 'tiny', 'smaller']),
+                ('giant', ['giant', 'bigger', 'huge', 'size of']), ('vanish', ['vanish', 'disappear', 'never existed', 'never invented', 'lost all']),
+                ('gravity', ['gravity', 'float', 'spinning', 'weightless'])]
+
+
+def apply_look(cfg):
+    """Winner layout: full-screen realistic scene, question on top, timer, no HUD/mascots until the end, no CTA card."""
+    cfg['look'] = 'pov'
+    if DATAR:
+        for k in ('title', 'yt_title', 'hashtags'):
+            if cfg.get(k):
+                cfg[k] = tanpa_shorts(cfg[k])
+    if NICHE_MODE:   # niche bebas: tanpa simulasi 3D dan tanpa timer fisika
+        cfg['timer'] = 0
+        cfg['scenes'] = [x for x in cfg['scenes'] if str(x.get('type', '')).lower() != 'cta']
+        return
+    m_ = re.search(r'(?:for (?:just )?|selama )(\d+(?:\.\d+)?) (?:seconds?|detik)', cfg.get('title', '') + ' ' + cfg.get('yt_title', ''), re.I)
+    try:
+        cfg['timer'] = float(cfg.get('timer') or (m_.group(1) if m_ else 0))
+    except Exception:
+        cfg['timer'] = 0
+    cfg['scenes'] = [x for x in cfg['scenes'] if str(x.get('type', '')).lower() != 'cta']
+    sim = cfg.get('sim3d') if isinstance(cfg.get('sim3d'), dict) else {}
+    if sim.get('event') not in SIM_EVENTS:   # Gemini forgot or invented an event: map from the title
+        title_l = (cfg.get('title', '') + ' ' + cfg.get('yt_title', '')).lower()
+        sim['event'] = next((ev for ev, words in (SIM_KEYWORDS_ID if LANG == 'id' else SIM_KEYWORDS) if any(w in title_l for w in words)), 'gravity')
+    if sim.get('place') not in ('backyard', 'street', 'beach'):
+        sim['place'] = 'beach' if sim['event'] in ('moon', 'flood') else 'street' if sim['event'] in ('quake', 'darkness', 'storm') else 'backyard'
+    cfg['sim3d'] = sim
+
+
+def preview_run(cid):
+    """One test video: not uploaded to YouTube, topic not used up. A small copy is kept at configs/preview/latest.mp4."""
+    models = pick_model()
+    state, brief, _ = learn_from_data(CONF_DIR)
+    genes = pick_genes(state)
+    cfg = ask_gemini(models, done_topics(), genes, brief, None, genes['category'])
+    cfg = polish(models, cfg)
+    cfg['genes'] = genes
+    cfg['accent'], cfg['style'] = genes['accent'], genes['style']
+    cfg['min_seconds'] = MIN_SECONDS
+    cfg['speed'] = float(genes['speed'])
+    apply_look(cfg)
+    log(f'[preview] {cfg["title"]} | genes {genes}')
+    path = rakit(cfg)
+    keep = os.path.join(CONF_DIR, 'preview')
+    os.makedirs(keep, exist_ok=True)
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', path, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27',
+                    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', os.path.join(keep, 'latest.mp4')], check=True)
+    if TG and cid:
+        tg_send(cid, path, cfg, 1, None)
+        tg_text(cid, '🧪 PREVIEW: video uji tampilan, TIDAK diunggah ke YouTube.')
+    return 1
+
+
+def main():
+    cid = chat_id() if TG else ''
+    log('telegram chat:', 'found' if cid else 'not set', '| mode:', MODE, '| WIB', f'{WIB:%A %Y-%m-%d}', '| youtube:', 'on' if YT_ON else 'off')
+    made = 0
+    if MODE == 'preview':
+        made += preview_run(cid)
+    if MODE in ('auto', 'daily', 'both'):
+        made += daily_run(cid)
+    if LANG == 'id' and MODE == 'compile':  # kompilasi membacakan ulang sepuluh naskah, jatah suara gratis Gemini tidak cukup
+        log('Video kompilasi belum ada untuk bahasa Indonesia, dilewati.')
+        return
+    if not NICHE_MODE and LANG != 'id' and (MODE in ('compile', 'both') or (MODE == 'auto' and WIB.weekday() == 6)):
+        try:
+            made += compile_run(cid)
+        except Exception as e:
+            traceback.print_exc()
+            tg_text(cid, f'⚠️ Video kompilasi gagal: {str(e)[:300]}')
+    if not made:
+        raise SystemExit('no video made')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (Exception, SystemExit) as e:
+        if hasil.aktif(_CH) and not (isinstance(e, SystemExit) and hasil.baca()['pesan']):  # penyebab yang lebih rinci sudah dicatat per video
+            hasil.catat(rahasia(hasil.jelas(f'{type(e).__name__}: {str(e)[:300]}')))
+        raise

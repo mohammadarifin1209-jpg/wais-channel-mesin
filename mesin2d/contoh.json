@@ -1,0 +1,75 @@
+{
+ "title": "Payday lasts one day",
+ "brand": "CHANNEL KAMU",
+ "voice": "am_puck",
+ "speed": 1.08,
+ "character": {
+  "gaya": "mini",
+  "tokoh": "orang",
+  "rambut": "pendek",
+  "mata": "titik",
+  "kepala": 46,
+  "tinggi": 32,
+  "lebar": 30,
+  "garis": 0,
+  "kulit": "#e0a878",
+  "baju": "#1d9e75",
+  "celana": "#3c3489",
+  "helai": "#444444"
+ },
+ "scenes": [
+  {
+   "setting": "bedroom in the morning",
+   "expression": "happy",
+   "action": "celebrate",
+   "fx": "sparkle",
+   "prop": "none",
+   "caption": "payday morning",
+   "say": "It's payday! I wake up feeling like a millionaire, and nothing can stop me."
+  },
+  {
+   "setting": "city street",
+   "expression": "happy",
+   "action": "walk",
+   "prop": "wallet",
+   "caption": "new month, new me",
+   "say": "This month, I promise myself, I will finally save some money. I am a responsible adult now."
+  },
+  {
+   "setting": "supermarket",
+   "expression": "love",
+   "action": "point",
+   "fx": "hearts",
+   "caption": "just looking",
+   "say": "Then I see a sale. Fifty percent off! It would be rude not to buy it."
+  },
+  {
+   "setting": "office",
+   "expression": "smug",
+   "action": "talk",
+   "prop": "coffee",
+   "other": "friend",
+   "other_expression": "confused",
+   "caption": "smart money",
+   "say": "My friend asks, how much did you save? A lot. I saved fifty percent."
+  },
+  {
+   "setting": "cozy living room",
+   "expression": "shock",
+   "action": "idle",
+   "fx": "impact",
+   "sign": "BALANCE $4",
+   "caption": "wait, what",
+   "say": "Then I check my balance. Four dollars. And it is only day two!"
+  },
+  {
+   "setting": "kitchen at night",
+   "expression": "cry",
+   "action": "idle",
+   "fx": "rain",
+   "prop": "food",
+   "caption": "see you next payday",
+   "say": "So tonight, dinner is instant noodles, again. Tag a friend whose payday lasts exactly one day."
+  }
+ ]
+}

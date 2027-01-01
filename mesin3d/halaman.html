@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0}</style><script src="./bagian.js"></script><script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';import {susun} from './adegan3d.js';
+const R=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});R.shadowMap.enabled=true;R.shadowMap.type=THREE.PCFSoftShadowMap;R.toneMapping=THREE.NeutralToneMapping;R.toneMappingExposure=.92;R.setSize(1080,1920);document.body.appendChild(R.domElement);const env=new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment(),.04).texture;
+const H=await(await fetch('/huruf.json')).json();for(const[n,f]of Object.entries(H)){const F=new FontFace(n,'url(./huruf/'+encodeURIComponent(f)+')');await F.load();document.fonts.add(F)}
+let P=null,A=null,kini=-1;let LY={w:1080,h:1920,sk:1,x:0,y:0};window.mulai=r=>{P=r;if(r.layar){LY=r.layar;R.setSize(LY.w,LY.h);K2.width=LY.w;K2.height=LY.h;k2.imageSmoothingQuality='high'}};window.wil=()=>W0;
+const buang=()=>{if(!A)return;A.S.traverse(m=>{if(m.geometry&&m.geometry.dispose)m.geometry.dispose();[].concat(m.material||[]).forEach(q=>{if(q.map)q.map.dispose();q.dispose&&q.dispose()});if(m.shadow&&m.shadow.map)m.shadow.map.dispose()});A=null};
+const K2=document.createElement('canvas');K2.width=1080;K2.height=1920;const k2=K2.getContext('2d');k2.imageSmoothingQuality='high';
+const b64=async()=>{const b=await new Promise(r=>K2.toBlob(r,'image/jpeg',.95)),u=new Uint8Array(await b.arrayBuffer());let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
+// Kamera diam selama satu potongan; dorongan pelannya dibuat dengan membesarkan gambar jadi, jadi ruangan cukup digambar sekali.
+let W0=null,pk=-1;const HEMAT=!/penuh/.test(location.hash);
+window.potongan=async(si,f0,f1)=>{if(si!==kini){buang();A=susun(P.adegan[si],si,P.karakter);if(P.layar){A.cam.setViewOffset(1080,1920,LY.x,LY.y,LY.vw,LY.vh);const b=A.S.background;if(b&&b.isTexture){b.repeat.y=2.3;b.offset.y=-1.3}/* warna langit sudah terang di garis cakrawala */}A.S.environment=env;kini=si;pk=-1}pk=-1;const a=P.adegan[si],o=[];
+for(let f=f0;f<f1;f++){const t=f/P.fps,m=a.mulut[f],i=a.potong.filter(q=>q[0]<=t).length-1,p=a.potong[i],akhir=i+1<a.potong.length?a.potong[i+1][0]:a.dur,d=1+.045*(t-p[0])/Math.max(.1,akhir-p[0]);const baru=i!==pk;if(baru){W0=null;pk=i}
+// gerak = 2: tokoh bergerak 15 gambar/detik (seperti stop-motion), kamera dan teks tetap 30. Adegan berjalan di luar tetap 30.
+if(baru||A.info.geser||(f-f0)%(P.gerak||1)===0)W0=A.lukis(R,t,a.t0+t,m[1]>.02?m:[m[0],0,false],{zoom:p[1],dekat:p[2]},HEMAT?[W0]:undefined);{const ax=(540-LY.x)*LY.sk,ay=(1400-LY.y)*LY.sk;k2.drawImage(R.domElement,ax-ax*d,ay-ay*d,LY.w*d,LY.h*d)};o.push(await b64())}return o};window.siap=1;
+</script>
