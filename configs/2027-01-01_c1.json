@@ -1,0 +1,92 @@
+{
+ "title": "Tebak-Tebakan Kocak Bikin Senyum Sendiri",
+ "description": "Kumpulan plesetan lucu dan tebak-tebakan garing yang siap menghibur harimu. Berapa tebakan yang berhasil kamu jawab dengan benar?",
+ "hashtags": "#shorts #tebaktebakan #plesetan #lucu #humorindonesia #waischannel #ngakakkocak",
+ "scenes": [
+  {
+   "setting": "office",
+   "expression": "confused",
+   "action": "sit",
+   "other": "friend",
+   "other_expression": "confused",
+   "fx": "idea",
+   "prop": "coffee",
+   "sign": "",
+   "caption": "Tebakan Sederhana",
+   "say": "Kamu tahu gak hewan apa yang paling bikin bingung?",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "office",
+   "expression": "smug",
+   "action": "point",
+   "other": "friend",
+   "other_expression": "shock",
+   "fx": "impact",
+   "prop": "none",
+   "sign": "KADAL",
+   "caption": "Plesetan Kadal",
+   "say": "Jawabannya adalah kadal. Soalnya kalau kadaluarsa jadi basi!",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "park",
+   "expression": "happy",
+   "action": "walk",
+   "other": "none",
+   "other_expression": "happy",
+   "fx": "none",
+   "prop": "none",
+   "sign": "",
+   "caption": "Tebakan Buah",
+   "say": "Nah kalau buah apa yang paling sering bikin kaget?",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "park",
+   "expression": "panic",
+   "action": "jump",
+   "other": "friend",
+   "other_expression": "panic",
+   "fx": "fire",
+   "prop": "none",
+   "sign": "",
+   "caption": "Buah Naga",
+   "say": "Buah naga! Soalnya tiba-tiba bisa mengeluarkan api membara!",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "living room",
+   "expression": "happy",
+   "action": "sit",
+   "other": "none",
+   "other_expression": "happy",
+   "fx": "sparkle",
+   "prop": "phone",
+   "sign": "",
+   "caption": "Hiburan Ringan",
+   "say": "Tebak-tebakan garing begini bisa bikin stres kamu hilang seketika.",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "living room",
+   "expression": "smug",
+   "action": "shrug",
+   "other": "none",
+   "other_expression": "happy",
+   "fx": "stars",
+   "prop": "none",
+   "sign": "",
+   "caption": "Tebak di Komentar",
+   "say": "Coba tebak, sayur apa yang jago bernyanyi? Tulis di komentar ya!",
+   "huruf_asli": false,
+   "star": "host"
+  }
+ ],
+ "voice": "Puck"
+}
