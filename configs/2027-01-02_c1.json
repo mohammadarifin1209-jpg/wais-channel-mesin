@@ -1,0 +1,92 @@
+{
+ "title": "Plesetan Kata Receh yang Bikin Emosi",
+ "description": "Kumpulan plesetan receh sehari-hari yang bikin mikir dua kali. Kamu punya tebakan plesetan yang lebih garing dari ini?",
+ "hashtags": "#shorts #tebaktebakan #plesetan #humorreceh #lucubanget #hiburan #ngakak",
+ "scenes": [
+  {
+   "setting": "living room",
+   "expression": "confused",
+   "action": "sit",
+   "other": "none",
+   "other_expression": "smug",
+   "fx": "idea",
+   "prop": "none",
+   "sign": "",
+   "caption": "Tebak Kutu Paling Seram",
+   "say": "Kutu apa yang paling ditakuti orang sedunia?",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "living room",
+   "expression": "smug",
+   "action": "shrug",
+   "other": "friend",
+   "other_expression": "shock",
+   "fx": "sparkle",
+   "prop": "none",
+   "sign": "",
+   "caption": "Bukan Kutu Biasa",
+   "say": "Bukan kutu rambut, jawabannya jelas kutukan nenek sihir!",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "street",
+   "expression": "sad",
+   "action": "walk",
+   "other": "none",
+   "other_expression": "smug",
+   "fx": "none",
+   "prop": "wallet",
+   "sign": "",
+   "caption": "Belut Bikin Pusing",
+   "say": "Lanjut, belut apa yang paling bikin pusing kepala?",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "street",
+   "expression": "panic",
+   "action": "facepalm",
+   "other": "friend",
+   "other_expression": "angry",
+   "fx": "impact",
+   "prop": "none",
+   "sign": "",
+   "caption": "Masalah Tiap Bulan",
+   "say": "Jawabannya belut-ang numpuk pas akhir bulan tiba!",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "kitchen",
+   "expression": "love",
+   "action": "point",
+   "other": "none",
+   "other_expression": "smug",
+   "fx": "sparkle",
+   "prop": "food",
+   "sign": "",
+   "caption": "Ban Paling Lezat",
+   "say": "Nah, ban apa yang paling enak dimakan bareng nasi?",
+   "huruf_asli": false,
+   "star": "host"
+  },
+  {
+   "setting": "kitchen",
+   "expression": "happy",
+   "action": "celebrate",
+   "other": "none",
+   "other_expression": "smug",
+   "fx": "stars",
+   "prop": "none",
+   "sign": "",
+   "caption": "Tulis Tebakan Kamu",
+   "say": "Bandeng presto renyah! Coba tebak plesetanmu di kolom komentar!",
+   "huruf_asli": false,
+   "star": "host"
+  }
+ ],
+ "voice": "Puck"
+}
